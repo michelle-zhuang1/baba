@@ -16,9 +16,5 @@ export default async function BookPage({
 
   const chapters = await getChapters();
 
-  return (
-    <main className="mx-auto max-w-2xl p-6">
-      <BookClient chapters={chapters} />
-    </main>
-  );
+  return <BookClient chapters={chapters} />;
 }

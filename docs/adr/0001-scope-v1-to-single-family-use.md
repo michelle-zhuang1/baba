@@ -1,0 +1,3 @@
+# Scope v1 to solid, ongoing use with one family
+
+The interview → compile → book pipeline already works end-to-end in code, but no PRD exists and the destination for further work was undefined — it could mean hardening this for real use with the user's dad, or building toward a multi-family product. We chose the former: v1's destination is a PRD for making this solid enough for real ongoing use with one family, deferring any multi-tenant, growth, or monetization questions to a later, separate effort. This keeps the wayfinder map bounded, and matches what the code already assumes (Mandarin-specific persona, a single shared secret link, no accounts/tenancy).

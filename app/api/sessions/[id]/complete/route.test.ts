@@ -52,6 +52,7 @@ describe("POST /api/sessions/[id]/complete", () => {
         { role: "ai", text: "你小时候住在哪里？" },
         { role: "dad", text: "台北。" },
       ],
+      gapCheckState: { peopleMentioned: [], decadesCovered: [], topicsCovered: [], followUpCount: 0 },
     });
     mockGetChapters.mockResolvedValue([]);
     mockGetChapterDecision.mockResolvedValue({

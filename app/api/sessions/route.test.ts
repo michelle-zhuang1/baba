@@ -45,6 +45,7 @@ describe("POST /api/sessions", () => {
       id: "session-1",
       status: "in_progress",
       transcript: [{ role: "ai", text: "你在美国的第一份工作是什么？" }],
+      gapCheckState: { peopleMentioned: [], decadesCovered: [], topicsCovered: [], followUpCount: 0 },
     });
 
     const response = await POST(makeRequest("correct-secret"));

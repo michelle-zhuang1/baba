@@ -1,8 +1,13 @@
 import { isValidSecret } from "@/lib/auth";
 import { appendTurns, getChapterSummaries, getSession } from "@/lib/db";
-import { getInterviewerReply } from "@/lib/claude";
+import { getTurnResult } from "@/lib/claude";
 import { transcribeAudio } from "@/lib/whisper";
-import { buildConversationMessages, buildInterviewerSystemPrompt } from "@/lib/interview";
+import {
+  applyTurnResult,
+  buildConversationMessages,
+  buildGapCheckContext,
+  buildInterviewerSystemPrompt,
+} from "@/lib/interview";
 
 export async function POST(
   request: Request,
@@ -26,12 +31,13 @@ export async function POST(
   ]);
 
   const dadTurn = { role: "dad" as const, text: transcribedText };
-  const systemPrompt = buildInterviewerSystemPrompt(chapters);
+  const systemPrompt = buildInterviewerSystemPrompt(chapters, buildGapCheckContext(session.gapCheckState));
   const messages = buildConversationMessages([...session.transcript, dadTurn]);
-  const question = await getInterviewerReply(systemPrompt, messages);
-  const aiTurn = { role: "ai" as const, text: question };
+  const result = await getTurnResult(systemPrompt, messages);
+  const aiTurn = { role: "ai" as const, text: result.next_question };
+  const gapCheckState = applyTurnResult(session.gapCheckState, result);
 
-  await appendTurns(id, [dadTurn, aiTurn]);
+  await appendTurns(id, [dadTurn, aiTurn], gapCheckState);
 
-  return Response.json({ transcribedText, question }, { status: 200 });
+  return Response.json({ transcribedText, question: result.next_question }, { status: 200 });
 }

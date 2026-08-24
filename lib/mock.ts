@@ -1,5 +1,5 @@
 import type { ChapterDecision } from "./chapters";
-import type { ClaudeMessage } from "./interview";
+import type { ClaudeMessage, TurnResult } from "./interview";
 
 const MOCK_QUESTIONS = [
   "能不能跟我说说，您小时候住在哪里？",
@@ -26,6 +26,19 @@ export function isMockAiEnabled(): boolean {
 export function mockInterviewerReply(messages: ClaudeMessage[]): string {
   const questionsAsked = messages.filter((m) => m.role === "assistant").length;
   return MOCK_QUESTIONS[Math.min(questionsAsked, MOCK_QUESTIONS.length - 1)];
+}
+
+// Demo mode doesn't need to exercise the gap-check branches — it's for
+// previewing the UI without API cost, not for testing classification.
+// Reuses the same question rotation as mockInterviewerReply for consistency.
+export function mockGetTurnResult(messages: ClaudeMessage[]): TurnResult {
+  return {
+    classification: "sufficient",
+    next_question: mockInterviewerReply(messages),
+    people_mentioned: [],
+    decade_or_era: null,
+    topic: "演示",
+  };
 }
 
 export function mockTranscription(): string {

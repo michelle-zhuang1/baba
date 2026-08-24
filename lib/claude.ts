@@ -1,7 +1,7 @@
 import Anthropic from "@anthropic-ai/sdk";
-import type { ClaudeMessage, TranscriptTurn } from "./interview";
+import type { ClaudeMessage, TranscriptTurn, TurnResult } from "./interview";
 import type { Chapter, ChapterDecision } from "./chapters";
-import { isMockAiEnabled, mockChapterDecision, mockInterviewerReply } from "./mock";
+import { isMockAiEnabled, mockChapterDecision, mockGetTurnResult, mockInterviewerReply } from "./mock";
 
 const MODEL = "claude-sonnet-5";
 
@@ -31,6 +31,78 @@ export async function getInterviewerReply(
   }
 
   return textBlock.text;
+}
+
+const TURN_RESULT_TOOL = {
+  name: "record_turn_result",
+  description: "Record the classification and next question for this interview turn.",
+  input_schema: {
+    type: "object" as const,
+    properties: {
+      classification: {
+        type: "string",
+        enum: ["sufficient", "thin-factual", "thin-emotional"],
+      },
+      next_question: { type: "string" },
+      people_mentioned: { type: "array", items: { type: "string" } },
+      decade_or_era: { type: ["string", "null"] },
+      topic: { type: "string" },
+    },
+    required: ["classification", "next_question", "people_mentioned", "decade_or_era", "topic"],
+  },
+};
+
+// Used only if the tool-use call fails or comes back malformed. Must be
+// Mandarin, same as every other question in the interview — this is shown
+// directly to the interviewee, not a system instruction.
+const FALLBACK_TURN_RESULT: TurnResult = {
+  classification: "sufficient",
+  next_question: "这段真有意思，能再多讲一点吗？",
+  people_mentioned: [],
+  decade_or_era: null,
+  topic: "unspecified",
+};
+
+export async function getTurnResult(
+  systemPrompt: string,
+  messages: ClaudeMessage[],
+): Promise<TurnResult> {
+  if (isMockAiEnabled()) return mockGetTurnResult(messages);
+
+  const client = getClient();
+  try {
+    const response = await client.messages.create({
+      model: MODEL,
+      max_tokens: 1024,
+      system: systemPrompt,
+      messages,
+      tools: [TURN_RESULT_TOOL],
+      tool_choice: { type: "tool", name: "record_turn_result" },
+    });
+
+    const toolUse = response.content.find((block) => block.type === "tool_use");
+    if (!toolUse || toolUse.type !== "tool_use") {
+      console.warn("[claude] getTurnResult: no tool_use block in response, using fallback");
+      return FALLBACK_TURN_RESULT;
+    }
+
+    const input = toolUse.input as Partial<TurnResult>;
+    if (!input.classification || !input.next_question) {
+      console.warn("[claude] getTurnResult: incomplete tool_use input, using fallback");
+      return FALLBACK_TURN_RESULT;
+    }
+
+    return {
+      classification: input.classification,
+      next_question: input.next_question,
+      people_mentioned: input.people_mentioned ?? [],
+      decade_or_era: input.decade_or_era ?? null,
+      topic: input.topic ?? "unspecified",
+    };
+  } catch (err) {
+    console.error("[claude] getTurnResult failed, using fallback", err);
+    return FALLBACK_TURN_RESULT;
+  }
 }
 
 const COMPILER_SYSTEM_PROMPT = `You turn a raw interview transcript with a Mandarin-speaking \

@@ -1,0 +1,13 @@
+services:
+  db:
+    image: postgres:17
+    restart: unless-stopped
+    environment:
+      POSTGRES_PASSWORD: postgres
+    ports:
+      - "5433:5432"
+    volumes:
+      - baba_pgdata:/var/lib/postgresql/data
+
+volumes:
+  baba_pgdata:

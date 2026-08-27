@@ -1,5 +1,5 @@
-import { getSupabaseClient } from "./supabase";
-import type { ChapterSummary, SessionState, TranscriptTurn } from "./interview";
+import { getSql } from "./postgres";
+import type { ChapterSummary, Completeness, SessionState, TranscriptTurn } from "./interview";
 import { initialSessionState } from "./interview";
 import type { Chapter, ChapterUpsert } from "./chapters";
 
@@ -22,32 +22,31 @@ function parseGapCheckState(raw: unknown): SessionState {
   };
 }
 
-export async function getChapterSummaries(): Promise<ChapterSummary[]> {
-  const supabase = getSupabaseClient();
-  const { data, error } = await supabase
-    .from("chapters")
-    .select("title, theme_key, completeness")
-    .order("order_index", { ascending: true });
-
-  if (error) throw error;
-
-  return (data ?? []).map((row) => ({
-    title: row.title,
-    themeKey: row.theme_key,
-    completeness: row.completeness,
-  }));
+function mapSessionRow(row: {
+  id: string;
+  status: "in_progress" | "completed";
+  transcript: unknown;
+  gap_check_state: unknown;
+}): SessionRecord {
+  return {
+    id: row.id,
+    status: row.status,
+    transcript: row.transcript as TranscriptTurn[],
+    gapCheckState: parseGapCheckState(row.gap_check_state),
+  };
 }
 
-export async function getChapters(): Promise<Chapter[]> {
-  const supabase = getSupabaseClient();
-  const { data, error } = await supabase
-    .from("chapters")
-    .select("id, title, theme_key, content_zh, content_en, completeness, order_index, source_session_ids")
-    .order("order_index", { ascending: true });
-
-  if (error) throw error;
-
-  return (data ?? []).map((row) => ({
+function mapChapterRow(row: {
+  id: string;
+  title: string;
+  theme_key: string;
+  content_zh: string;
+  content_en: string;
+  completeness: Completeness;
+  order_index: number;
+  source_session_ids: string[] | null;
+}): Chapter {
+  return {
     id: row.id,
     title: row.title,
     themeKey: row.theme_key,
@@ -56,45 +55,55 @@ export async function getChapters(): Promise<Chapter[]> {
     completeness: row.completeness,
     orderIndex: row.order_index,
     sourceSessionIds: row.source_session_ids ?? [],
+  };
+}
+
+export async function getChapterSummaries(): Promise<ChapterSummary[]> {
+  const sql = getSql();
+  const rows = await sql`
+    select title, theme_key, completeness from chapters order by order_index asc
+  `;
+
+  return rows.map((row) => ({
+    title: row.title,
+    themeKey: row.theme_key,
+    completeness: row.completeness,
   }));
 }
 
+export async function getChapters(): Promise<Chapter[]> {
+  const sql = getSql();
+  const rows = await sql`
+    select id, title, theme_key, content_zh, content_en, completeness, order_index, source_session_ids
+    from chapters
+    order by order_index asc
+  `;
+
+  return rows.map((row) => mapChapterRow(row as never));
+}
+
 export async function createSession(initialAiTurn: string): Promise<SessionRecord> {
-  const supabase = getSupabaseClient();
+  const sql = getSql();
   const transcript: TranscriptTurn[] = [{ role: "ai", text: initialAiTurn }];
 
-  const { data, error } = await supabase
-    .from("sessions")
-    .insert({ status: "in_progress", transcript, gap_check_state: initialSessionState() })
-    .select("id, status, transcript, gap_check_state")
-    .single();
+  const [row] = await sql`
+    insert into sessions (status, transcript, gap_check_state)
+    values ('in_progress', ${sql.json(transcript)}, ${sql.json(initialSessionState())})
+    returning id, status, transcript, gap_check_state
+  `;
 
-  if (error) throw error;
-
-  return {
-    id: data.id,
-    status: data.status,
-    transcript: data.transcript,
-    gapCheckState: parseGapCheckState(data.gap_check_state),
-  };
+  return mapSessionRow(row as never);
 }
 
 export async function getSession(id: string): Promise<SessionRecord> {
-  const supabase = getSupabaseClient();
-  const { data, error } = await supabase
-    .from("sessions")
-    .select("id, status, transcript, gap_check_state")
-    .eq("id", id)
-    .single();
+  const sql = getSql();
+  const [row] = await sql`
+    select id, status, transcript, gap_check_state from sessions where id = ${id}
+  `;
 
-  if (error) throw error;
+  if (!row) throw new Error(`Session ${id} not found`);
 
-  return {
-    id: data.id,
-    status: data.status,
-    transcript: data.transcript,
-    gapCheckState: parseGapCheckState(data.gap_check_state),
-  };
+  return mapSessionRow(row as never);
 }
 
 export async function appendTurns(
@@ -104,63 +113,50 @@ export async function appendTurns(
 ): Promise<SessionRecord> {
   const session = await getSession(id);
   const transcript = [...session.transcript, ...turns];
+  const nextGapCheckState = gapCheckState ?? session.gapCheckState;
 
-  const supabase = getSupabaseClient();
-  const { data, error } = await supabase
-    .from("sessions")
-    .update({ transcript, ...(gapCheckState ? { gap_check_state: gapCheckState } : {}) })
-    .eq("id", id)
-    .select("id, status, transcript, gap_check_state")
-    .single();
+  const sql = getSql();
+  const [row] = await sql`
+    update sessions
+    set transcript = ${sql.json(transcript)}, gap_check_state = ${sql.json(nextGapCheckState)}
+    where id = ${id}
+    returning id, status, transcript, gap_check_state
+  `;
 
-  if (error) throw error;
-
-  return {
-    id: data.id,
-    status: data.status,
-    transcript: data.transcript,
-    gapCheckState: parseGapCheckState(data.gap_check_state),
-  };
+  return mapSessionRow(row as never);
 }
 
 export async function completeSession(id: string): Promise<void> {
-  const supabase = getSupabaseClient();
-  const { error } = await supabase
-    .from("sessions")
-    .update({ status: "completed", completed_at: new Date().toISOString() })
-    .eq("id", id);
-
-  if (error) throw error;
+  const sql = getSql();
+  await sql`
+    update sessions set status = 'completed', completed_at = now() where id = ${id}
+  `;
 }
 
 export async function upsertChapter(payload: ChapterUpsert): Promise<Chapter> {
-  const supabase = getSupabaseClient();
-  const row = {
-    title: payload.title,
-    theme_key: payload.themeKey,
-    content_zh: payload.contentZh,
-    content_en: payload.contentEn,
-    completeness: payload.completeness,
-    order_index: payload.orderIndex,
-    source_session_ids: payload.sourceSessionIds,
-  };
+  const sql = getSql();
 
-  const query = payload.id
-    ? supabase.from("chapters").update(row).eq("id", payload.id)
-    : supabase.from("chapters").insert(row);
+  const [row] = payload.id
+    ? await sql`
+        update chapters
+        set title = ${payload.title},
+            theme_key = ${payload.themeKey},
+            content_zh = ${payload.contentZh},
+            content_en = ${payload.contentEn},
+            completeness = ${payload.completeness},
+            order_index = ${payload.orderIndex},
+            source_session_ids = ${payload.sourceSessionIds}
+        where id = ${payload.id}
+        returning id, title, theme_key, content_zh, content_en, completeness, order_index, source_session_ids
+      `
+    : await sql`
+        insert into chapters (title, theme_key, content_zh, content_en, completeness, order_index, source_session_ids)
+        values (
+          ${payload.title}, ${payload.themeKey}, ${payload.contentZh}, ${payload.contentEn},
+          ${payload.completeness}, ${payload.orderIndex}, ${payload.sourceSessionIds}
+        )
+        returning id, title, theme_key, content_zh, content_en, completeness, order_index, source_session_ids
+      `;
 
-  const { data, error } = await query.select("id, title, theme_key, content_zh, content_en, completeness, order_index, source_session_ids").single();
-
-  if (error) throw error;
-
-  return {
-    id: data.id,
-    title: data.title,
-    themeKey: data.theme_key,
-    contentZh: data.content_zh,
-    contentEn: data.content_en,
-    completeness: data.completeness,
-    orderIndex: data.order_index,
-    sourceSessionIds: data.source_session_ids ?? [],
-  };
+  return mapChapterRow(row as never);
 }
